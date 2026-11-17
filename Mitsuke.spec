@@ -34,7 +34,8 @@ UNUSED = ('Qt6Quick3D', 'Qt6Charts', 'Qt6DataVisualization', 'Qt6Graphs', 'Qt6We
           'Qt6LabsSharedImage', 'Qt6LabsWavefrontMesh', 'Qt6QuickControls2Material', 'Qt6QuickControls2Universal',
           'Qt6QuickControls2Fusion', 'Qt6QuickControls2Imagine', 'Qt6QuickControls2FluentWinUI3',
           'Qt6QuickControls2WindowsStyle', 'Qt6QuickControls2IOSStyle', 'Qt6QuickControls2MacOSStyle',
-          'Qt6Widgets', 'Qt6QuickWidgets', 'Qt6LabsStyleKit', 'Qt6Core5Compat', '_avif', 'Qt6PrintSupport', 'Qt6Concurrent', 'Qt6Xml', 'Qt6DBus')
+          'Qt6Widgets', 'Qt6QuickWidgets', 'Qt6LabsStyleKit', 'Qt6Core5Compat', '_avif', 'Qt6PrintSupport',
+          'Qt6Concurrent', 'Qt6Xml', 'Qt6DBus', 'icuuc.dll', 'icuin.dll', 'icudt', 'icuio.dll', 'icutu.dll')
 QML_UNUSED = ('/Qt3D', '/QtQuick3D', '/QtCharts', '/QtDataVisualization', '/QtGraphs', '/QtWebEngine', '/QtWebView',
               '/QtWebChannel', '/QtWebSockets', '/QtMultimedia', '/QtLocation', '/QtPositioning', '/QtSensors',
               '/QtRemoteObjects', '/QtScxml', '/QtTextToSpeech', '/QtTest', '/QtQuick/VirtualKeyboard',

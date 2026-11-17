@@ -90,14 +90,34 @@ def install_on_exit(new_dir):
     install = os.path.dirname(sys.executable)
     pid = os.getpid()
     script = os.path.join(os.path.dirname(new_dir), "apply-update.cmd")
+    log = os.path.join(os.path.dirname(new_dir), "apply-update.log")
     with open(script, "w", encoding="utf-8") as f:
         f.write(f"""@echo off
+setlocal
 chcp 65001 >nul
+set "LOG={log}"
+echo [%date% %time%] Waiting for Mitsuke PID {pid}>>"%LOG%"
 :wait
-tasklist /FI "PID eq {pid}" | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)
-robocopy "{new_dir}" "{install}" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >nul
+powershell.exe -NoLogo -NoProfile -NonInteractive -Command "while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 500 }}"
+echo [%date% %time%] Copying update>>"%LOG%"
+robocopy "{new_dir}" "{install}" /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP >>"%LOG%" 2>&1
+if errorlevel 8 goto failed
+echo [%date% %time%] Update copied; restarting Mitsuke>>"%LOG%"
 start "" "{os.path.join(install, 'Mitsuke.exe')}" --tray
 rmdir /s /q "{new_dir}"
 del "%~f0"
+exit /b 0
+:failed
+echo [%date% %time%] ERROR: robocopy failed with exit code %errorlevel%>>"%LOG%"
+exit /b 1
 """)
-    subprocess.Popen(["cmd", "/c", script], creationflags=0x08000000 | 0x00000008)   # no window, detached
+    # CREATE_NO_WINDOW and DETACHED_PROCESS are mutually exclusive in Windows: combining
+    # them makes CREATE_NO_WINDOW ignored. Use the documented no-console flag and hide stdio.
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    subprocess.Popen(
+        [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", script],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        startupinfo=startup, creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True,
+    )

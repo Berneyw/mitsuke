@@ -1,7 +1,7 @@
 ; Mitsuke installer (Inno Setup 6). Installs for the current user only — no administrator rights — into
 ; %LOCALAPPDATA%\Programs\Mitsuke, so the built-in updater can replace the files later.
-; Build: iscc /DAppVersion=2.5 installer\Mitsuke.iss   (after PyInstaller has produced dist\Mitsuke)
-; Silent install: MitsukeSetup-2.5.exe /VERYSILENT   (add /NOLAUNCH to leave it closed)
+; Build: iscc /DAppVersion=2.6 installer\Mitsuke.iss   (after PyInstaller has produced dist\Mitsuke)
+; Silent install: MitsukeSetup-2.6.exe /VERYSILENT   (add /NOLAUNCH to leave it closed)
 ; Settings, saved words and the dictionary live in %APPDATA%\Mitsuke and survive uninstalling.
 
 #ifndef AppVersion

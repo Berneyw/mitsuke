@@ -60,8 +60,8 @@ Requires Windows 10 or 11 (64-bit).
 - Python 3.10–3.14 (64-bit).
 - `run_dev.bat` installs the requirements and starts the app.
 - `build_exe.bat` builds `dist\Mitsuke\Mitsuke.exe` (keep the whole folder together); with
-  [Inno Setup 6](https://jrsoftware.org/isinfo.php), `iscc /DAppVersion=2.5 installer\Mitsuke.iss` then makes
-  `dist\MitsukeSetup-2.5.exe`.
+  [Inno Setup 6](https://jrsoftware.org/isinfo.php), `iscc /DAppVersion=2.6 installer\Mitsuke.iss` then makes
+  `dist\MitsukeSetup-2.6.exe`.
 - `python tools/make_icons.py` redraws the small icon sizes (16–48 px) in `assets/icon.ico`.
 - The UI is Qt Quick (PySide6). The glass shader in `gui/qml/Mitsuke/shaders` is precompiled; after editing
   `glass.frag`, rebuild it with `pyside6-qsb` (from PySide6-Addons):
