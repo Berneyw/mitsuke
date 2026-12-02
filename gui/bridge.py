@@ -10,8 +10,10 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 
 import render as R
 from config import DEFAULTS
+from hotkeys import format_hotkey, normalize_hotkey, qt_event_to_hotkey, qt_mouse_to_hotkey
+from langs import LANGUAGES, TARGET_LANGUAGES, get_lang, is_valid_lang
 
-KEY_NAMES = {"shift": "Shift", "ctrl": "Ctrl", "alt": "Alt"}
+HOTKEY_LABELS = {"key": "Scan key", "sentence_key": "Sentence key", "screen_key": "Whole screen key"}
 RECENT_MAX = 8
 
 
@@ -57,6 +59,25 @@ class Bridge(QObject):
     def version(self):
         return self.app.version
 
+    @Property("QVariantList", constant=True)
+    def sourceLanguages(self):
+        return [
+            {"code": s.code, "name": s.name, "nativeName": s.native_name, "label": f"{s.name} ({s.native_name})"}
+            for s in LANGUAGES.values()
+        ]
+
+    @Property("QVariantList", constant=True)
+    def targetLanguages(self):
+        return [{"value": code, "label": label} for code, label in TARGET_LANGUAGES]
+
+    @Property("QVariantList", notify=stateChanged)
+    def audioSamples(self):
+        spec = get_lang(self.app.cfg["lang"])
+        return [
+            {"word": word, "audio": [{"f": f"{spec.wikimedia_prefix}{word}.ogg", "r": ""}] if i == 0 else []}
+            for i, word in enumerate(spec.audio_samples)
+        ]
+
     @Property(bool, notify=darkChanged)
     def dark(self):
         return self._dark
@@ -83,6 +104,8 @@ class Bridge(QObject):
     @Slot(str, "QVariant")
     def set(self, key, value):
         value = self._coerce(key, value)
+        if key == "lang" and not is_valid_lang(value):
+            return
         self._live.pop(key, None)
         if self.app.cfg[key] == value and key not in ("appearance",):
             return
@@ -109,6 +132,41 @@ class Bridge(QObject):
         live, self._live = self._live, {}
         for k, v in live.items():
             self.app.set_setting(k, v)
+
+    # ------------------------------------------------------------------ hotkeys
+    @Slot(str, result=str)
+    def formatHotkey(self, spec):
+        return format_hotkey(spec)
+
+    @Slot(int, int, result=str)
+    @Slot(int, int, int, result=str)
+    def hotkeyFromKey(self, key, modifiers, scan_code=0):
+        return qt_event_to_hotkey(int(key), int(modifiers), int(scan_code)) or ""
+
+    @Slot(int, int, result=str)
+    def hotkeyFromMouse(self, button, modifiers):
+        return qt_mouse_to_hotkey(int(button), int(modifiers)) or ""
+
+    @Slot(str, str, result="QVariantMap")
+    def setHotkey(self, key, spec):
+        if key not in HOTKEY_LABELS:
+            return {"ok": False, "error": "Unknown hotkey setting."}
+        try:
+            norm = normalize_hotkey(spec)
+        except ValueError:
+            return {"ok": False, "error": "Unsupported hotkey."}
+        if norm == self.app.cfg[key]:
+            return {"ok": True, "value": norm, "label": format_hotkey(norm)}
+        conflict = self.app.cfg.hotkey_conflict(key, norm)
+        if conflict:
+            return {"ok": False, "error": f"Already used by “{HOTKEY_LABELS.get(conflict, conflict)}”."}
+        self.app.set_setting(key, norm)
+        self.settingsChanged.emit()
+        return {"ok": True, "value": norm, "label": format_hotkey(norm)}
+
+    @Slot(bool)
+    def setRecordingHotkey(self, active):
+        self.app.set_recording_hotkey(bool(active))
 
     # ------------------------------------------------------------------ pronunciation
     @Property(str, notify=playingChanged)
@@ -138,13 +196,16 @@ class Bridge(QObject):
 
     def refresh(self):
         a, cfg = self.app, self.app.cfg
-        key = KEY_NAMES.get(cfg["key"], "Shift")
+        key = format_hotkey(cfg["key"])
         if not cfg["enabled"]:
             kind, title, detail = "paused", "Paused", "Scanning is off."
         elif a.ocr_error:
             kind, title, detail = "error", "Needs attention", "Text recognition isn’t available."
+        elif cfg["key"] == "none":
+            kind, title, detail = "paused", "No scan key", "Set a scan key in Settings."
         else:
             kind, title, detail = "ok", "Active", f"Hold {key} over a word in the game."
+        spec = get_lang(cfg["lang"])
         if a.building:
             dict_status, dict_btn, dict_primary, dict_enabled = \
                 "Downloading and building — you can keep playing.", "Updating…", False, False
@@ -155,9 +216,13 @@ class Bridge(QObject):
             except OSError:
                 pass
             dict_status, dict_btn, dict_primary, dict_enabled = f"Installed · {info}", "Update", False, True
-        else:
+        elif spec.code == "de":
             dict_status, dict_btn, dict_primary, dict_enabled = \
                 "Not installed. Words are looked up online, without gender.", "Download…", True, True
+        else:
+            dict_status, dict_btn, dict_primary, dict_enabled = \
+                f"Offline dictionary for {spec.name} isn’t available yet. Words are looked up online.", \
+                "Unavailable", False, False
         ustate, utext = a.update_state
         if not cfg["update_repo"]:
             update = {"text": f"Mitsuke {a.version}. Add an update source above to get new versions.",
@@ -169,6 +234,8 @@ class Bridge(QObject):
                       "primary": ustate == "available"}
         p = self._progress
         self._state = {
+            "lang": spec.code, "langName": spec.name, "langNative": spec.native_name,
+            "tryWords": list(spec.try_words),
             "statusKind": kind, "statusTitle": title, "statusDetail": detail, "keyName": key,
             "ocrError": bool(a.ocr_error), "ocrHelp": a.ocr_help() if a.ocr_error else "",
             "building": a.building, "hasOffline": a.engine.has_offline,
@@ -225,7 +292,7 @@ class Bridge(QObject):
         n = len(entries)
         ms = f"{self.app.last_ms} ms" if self.app.last_ms >= 1 else "<1 ms"
         src = "Offline dictionary" if source == "offline" else "Wiktionary online"
-        self._lines = R.build(entries, query, source)
+        self._lines = R.build(entries, query, source, {"lang": self.app.cfg["lang"]})
         self._result = {"query": query, "lines": R.to_qml(self._lines), "has": True, "empty": "",
                         "footer": f"{n} result{'s' if n != 1 else ''} · {src} · {ms}",
                         "saved": self._is_saved(), "word": entries[0].word or query}
@@ -272,7 +339,8 @@ class Bridge(QObject):
 
     @Slot(str)
     def openWiktionary(self, word):
-        QDesktopServices.openUrl(QUrl("https://en.wiktionary.org/wiki/" + urllib.parse.quote(word) + "#German"))
+        section = get_lang(self.app.cfg["lang"]).kaikki_lang
+        QDesktopServices.openUrl(QUrl("https://en.wiktionary.org/wiki/" + urllib.parse.quote(word) + "#" + section))
 
     # ------------------------------------------------------------------ my words
     def words_changed(self):

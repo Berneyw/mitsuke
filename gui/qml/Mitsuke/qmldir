@@ -18,6 +18,7 @@ GlassSlider 1.0 GlassSlider.qml
 GlassSwitch 1.0 GlassSwitch.qml
 HistoryPage 1.0 HistoryPage.qml
 HighlightWindow 1.0 HighlightWindow.qml
+HotkeyRecorder 1.0 HotkeyRecorder.qml
 Icon 1.0 Icon.qml
 Label 1.0 Label.qml
 LookupPage 1.0 LookupPage.qml

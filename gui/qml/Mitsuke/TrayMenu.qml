@@ -157,15 +157,25 @@ Window {
         id: keysC
         Item {
             height: 40
+            readonly property bool preset: ["shift", "ctrl", "alt"].indexOf(App.settings.key) >= 0
             Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; name: "keyboard"; size: 15; color: Theme.label2 }
             Label { x: 34; anchors.verticalCenter: parent.verticalCenter; text: "Scan key"; textStyle: "body" }
             GlassSegmented {
+                visible: preset
                 anchors.right: parent.right; anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 width: 150; height: 26
                 options: [{ label: "Shift", value: "shift" }, { label: "Ctrl", value: "ctrl" }, { label: "Alt", value: "alt" }]
                 value: App.settings.key
                 onSelected: (v) => App.set("key", v)
+            }
+            GlassButton {
+                visible: !preset
+                anchors.right: parent.right; anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                small: true
+                text: tm.st.keyName || "Off"
+                onClicked: { tm.chosen("settings"); tm.close_() }
             }
         }
     }

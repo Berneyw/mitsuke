@@ -9,11 +9,12 @@ import sys
 import threading
 import time
 
-from config import OLD_APP, Config, data_dir
+from config import HOTKEY_KEYS, OLD_APP, Config, data_dir
 from engine import DB_NAME, Engine
+from hotkeys import format_hotkey, has_cancel_key_pressed, is_hotkey_down, normalize_hotkey, parse_hotkey
+from langs import get_lang
 
-VERSION = "2.6"
-VK = {"shift": 0x10, "ctrl": 0x11, "alt": 0x12}
+VERSION = "3.0"
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 INSTANCE_PORT = 47653
 
@@ -38,24 +39,26 @@ def claim_instance():
 
 def sentence_span(tokens, idx):
     """Token range (lo, hi) of the sentence containing tokens[idx]: from the previous . ! ? to the next one."""
-    ends = (".", "!", "?", "…")
+    ends = (".", "!", "?", "…", "。", "！", "？")
     lo = idx
-    while lo > 0 and not tokens[lo - 1].rstrip("\"“”»«'").endswith(ends):
+    while lo > 0 and not tokens[lo - 1].rstrip("\"“”»«'」』").endswith(ends):
         lo -= 1
     hi = idx
-    while hi < len(tokens) - 1 and not tokens[hi].rstrip("\"“”»«'").endswith(ends):
+    while hi < len(tokens) - 1 and not tokens[hi].rstrip("\"“”»«'」』").endswith(ends):
         hi += 1
     return lo, hi
 
 
-def sentence_around(tokens, idx):
+def sentence_around(tokens, idx, space_delimited=True):
     """The sentence containing tokens[idx] (for My Words)."""
     lo, hi = sentence_span(tokens, idx)
-    return " ".join(tokens[lo:hi + 1])
+    return (" " if space_delimited else "").join(tokens[lo:hi + 1])
 
 
-def join_lines(tokens):
+def join_lines(tokens, space_delimited=True):
     """Tokens of several lines as running text: a word broken at a line end («Küchen-» + «tisch») is rejoined."""
+    if not space_delimited:
+        return "".join(tokens)
     import re
     out = []
     for t in tokens:
@@ -70,7 +73,7 @@ def join_lines(tokens):
 
 
 def cfg_key_name(k):
-    return {"shift": "Shift", "ctrl": "Ctrl", "alt": "Alt"}.get(k, k)
+    return format_hotkey(k)
 
 
 def exe_command() -> str:
@@ -115,6 +118,8 @@ class App:
         self.last_ms = 0
         self.current_word = None
         self.stop_flag = threading.Event()
+        self.recording_hotkey = threading.Event()
+        self._hotkey_cache = {}
 
         from gui.qtapp import Gui
         from tray import Tray
@@ -130,8 +135,10 @@ class App:
             state = "Paused"
         elif self.ocr_error:
             state = "Text recognition unavailable"
+        elif self.cfg["key"] == "none":
+            state = "No scan key"
         else:
-            state = f"Active · hold {self.cfg['key'].capitalize()}"
+            state = f"Active · hold {format_hotkey(self.cfg['key'])}"
         return f"Mitsuke {VERSION} — {state}" + (" · updating dictionary…" if self.building else "")
 
     def show_window(self, page=None):
@@ -141,22 +148,68 @@ class App:
         self.ui.call(self.gui.refresh)
         self.tray.refresh()
 
+    def set_recording_hotkey(self, active):
+        if active:
+            self.recording_hotkey.set()
+        else:
+            self.recording_hotkey.clear()
+
+    def _hotkey_spec(self, setting_key):
+        cache = self.__dict__.setdefault("_hotkey_cache", {})
+        raw = self.cfg[setting_key]
+        cached = cache.get(setting_key)
+        if cached and cached[0] == raw:
+            return cached[1]
+        try:
+            spec = parse_hotkey(raw)
+        except ValueError:
+            spec = parse_hotkey("none")
+        cache[setting_key] = (raw, spec)
+        return spec
+
     def set_setting(self, key, value):
         """Single entry point for settings changes: saves, then applies side effects."""
-        other = {"key": "sentence_key", "sentence_key": "key"}.get(key)
-        if other and value == self.cfg[other]:          # one key can't do both: they swap
-            old = self.cfg[key]
-            self.cfg.set(other, old if old != "off" else next(k for k in ("ctrl", "shift", "alt") if k != value))
+        if key in HOTKEY_KEYS:
+            value = normalize_hotkey(value)
+        if key in HOTKEY_KEYS and value != "none":
+            old = normalize_hotkey(self.cfg[key])
+            for other in HOTKEY_KEYS:
+                if other == key or self.cfg[other] != value:
+                    continue
+                occupied = {self.cfg[k] for k in HOTKEY_KEYS if k not in (key, other)}
+                replacement = old if old != "none" and old not in occupied else None
+                if replacement is None and other == "key":
+                    replacement = next((candidate for candidate in ("shift", "ctrl", "alt")
+                                        if candidate != value and candidate not in occupied), "shift")
+                self.cfg.set(other, replacement or "none")
         self.cfg.set(key, value)
         if key in ("window_material", "reduce_transparency"):
             self.ui.call(self.gui.apply_material)
         elif key == "autostart":
             self.apply_autostart()
+        elif key == "lang":
+            self._apply_lang_change(value)
         self.current_word = None                   # next hover redraws the card with new settings
+        self.refresh_window()
+
+    def _apply_lang_change(self, lang):
+        self.engine.set_lang(lang)
+        self._last_card = None
+        self._sentence_key = None
+        self._last_sentence = None
+        if getattr(self, "ui", None) is not None and getattr(self, "gui", None) is not None:
+            self.ui.call(self.gui.reload_lang)
+        threading.Thread(target=self._switch_ocr, daemon=True).start()
+
+    def _switch_ocr(self):
+        if self.init_ocr(prompt=True, install=False) and not getattr(self, "_worker_started", False):
+            self._start_worker()
         self.refresh_window()
 
     def settings_reloaded(self):
         self.apply_autostart()
+        if self.engine.lang != self.cfg["lang"]:
+            self._apply_lang_change(self.cfg["lang"])
         self.ui.call(self.gui.settings_reloaded)
 
     def open_data_dir(self):
@@ -249,8 +302,9 @@ class App:
 
     # ---------- OCR ----------
     def ocr_help(self):
+        spec = get_lang(self.cfg["lang"])
         if self.ocr_error == "lang-missing":
-            return ("Windows needs its German text-recognition component (a few MB). "
+            return (f"Windows needs its {spec.name} text-recognition component (a few MB). "
                     "Choose Try Again to install it — Windows will ask for administrator permission.")
         return "Hovering over words won’t work until it starts. Typing in Lookup still works. Details are in the log."
 
@@ -267,33 +321,35 @@ class App:
 
     def init_ocr(self, prompt=True, install=False) -> bool:
         from ocrword import Ocr, OcrUnavailable
-        lang = self.cfg["lang"]
+        spec = get_lang(self.cfg["lang"])
         for attempt in range(2):
             try:
-                self.ocr = Ocr(lang=lang)
+                self.ocr = Ocr(lang=spec.code)
                 self.ocr_error = ""
                 self.refresh_window()
                 return True
             except OcrUnavailable as e:
+                self.ocr = None
                 self.ocr_error = str(e)
                 logging.warning("ocr: %s", e)
                 if str(e) != "lang-missing" or attempt == 1:
                     break
                 if prompt and not install:
                     ans = self.ui.ask(
-                        "Install German text recognition?",
-                        "Mitsuke reads words on screen with Windows’ built-in text recognition. Windows needs "
-                        "its German component (a few MB) and will ask for administrator permission.",
+                        f"Install {spec.name} text recognition?",
+                        f"Mitsuke reads words on screen with Windows’ built-in text recognition. Windows needs "
+                        f"its {spec.name} component (a few MB) and will ask for administrator permission.",
                         [("Install", "yes"), ("Not Now", "no")])
                     if ans != "yes":
                         break
                 elif not install:
                     break
-                cap = f"Language.OCR~~~{lang}-{lang.upper()}~0.0.1.0"
+                cap = f"{spec.ocr_capability}~0.0.1.0"
                 ps = ("Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "
                       f"'-NoProfile','-Command','Add-WindowsCapability -Online -Name {cap}'")
                 subprocess.run(["powershell", "-NoProfile", "-Command", ps], creationflags=0x08000000)
             except Exception as e:  # noqa
+                self.ocr = None
                 self.ocr_error = str(e)
                 logging.exception("ocr init")
                 break
@@ -381,14 +437,42 @@ class App:
         self.tray.notify("The offline dictionary is ready: instant lookups with gender and word forms.")
 
     # ---------- main loop: key -> OCR -> lookup ----------
+    @staticmethod
+    def _spec_down(spec, is_vk_down, ignore_mods=frozenset()):
+        if not spec.enabled:
+            return False
+        extra = ignore_mods - spec.modifiers
+        if not extra:
+            return is_hotkey_down(spec, is_vk_down)
+        return is_hotkey_down(spec, lambda vk: False if vk in extra else is_vk_down(vk))
+
     def worker(self):
         from ocrword import cursor_pos
         get_key = ctypes.windll.user32.GetAsyncKeyState
+        is_vk_down = lambda vk: bool(get_key(vk) & 0x8000)  # noqa: E731
         last_pos, down_since, shown = None, None, False
         was_down, released_at, card_at_release, pin_hold = False, 0.0, None, False
         while not self.stop_flag.is_set():
+            if self.recording_hotkey.is_set() or self.ocr is None:
+                self._sentence_end()
+                self._screen_end()
+                if shown:
+                    self.ui.call(self.overlay.hide)
+                if last_pos is not None:
+                    self.ui.call(self.highlight.hide)
+                last_pos = down_since = self.current_word = None
+                was_down = shown = pin_hold = False
+                card_at_release = None
+                time.sleep(0.025)
+                continue
             cfg = self.cfg
-            down = cfg["enabled"] and bool(get_key(VK.get(cfg["key"], 0x10)) & 0x8000)
+            word_spec = self._hotkey_spec("key")
+            sentence_spec = self._hotkey_spec("sentence_key")
+            sentence_frozen = self.__dict__.get("_sst", {}).get("on", False)
+            down = cfg["enabled"] and self._spec_down(
+                word_spec, is_vk_down,
+                ignore_mods=sentence_spec.modifiers if sentence_frozen else frozenset(),
+            )
             now = time.perf_counter()
             if down and not was_down:                      # key pressed: a quick second tap pins the card
                 if cfg["pin_double_tap"] and card_at_release and now - released_at < 0.4:
@@ -400,7 +484,10 @@ class App:
                 card_at_release = self._last_card if shown else None
                 pin_hold = False
             was_down = down
-            if self._sentence_step(down):                  # the sentence key is held (screen paused)
+            if self._sentence_step(down, is_vk_down):      # the sentence key is held (screen paused)
+                time.sleep(0.015)
+                continue
+            if self._screen_step(is_vk_down):
                 time.sleep(0.015)
                 continue
             if pin_hold:                                   # the pinning tap doesn't start a new scan
@@ -440,15 +527,24 @@ class App:
     # any of these pressed together with the sentence key means a shortcut (Ctrl+C, Ctrl+click…), not us
     _CANCEL_KEYS = [0x01, 0x02, 0x04, 0x09, 0x0D, 0x1B, 0x20] + list(range(0x30, 0x3A)) + list(range(0x41, 0x5B))
 
-    def _sentence_step(self, word_down):
+    def _sentence_step(self, word_down, is_vk_down=None):
         """One tick of the sentence key. True while it owns the cursor (the word loop then waits)."""
         from ocrword import cursor_pos
+        if is_vk_down is None:
+            get_key = ctypes.windll.user32.GetAsyncKeyState
+            is_vk_down = lambda vk: bool(get_key(vk) & 0x8000)  # noqa: E731
         st = self.__dict__.setdefault("_sst", {"was": False, "since": 0.0, "on": False, "cancel": False,
                                                "released": 0.0, "card": None, "pin_hold": False, "pos": None})
         cfg = self.cfg
-        skey = cfg["sentence_key"]
-        get_key = ctypes.windll.user32.GetAsyncKeyState
-        down = bool(cfg["enabled"] and skey in VK and skey != cfg["key"] and get_key(VK[skey]) & 0x8000)
+        word_spec = self._hotkey_spec("key")
+        sentence_spec = self._hotkey_spec("sentence_key")
+        ignore_mods = word_spec.modifiers if (st["on"] and word_down) else frozenset()
+        down = bool(
+            cfg["enabled"]
+            and sentence_spec.enabled
+            and sentence_spec.spec != word_spec.spec
+            and self._spec_down(sentence_spec, is_vk_down, ignore_mods=ignore_mods)
+        )
         now = time.perf_counter()
         if down and not st["was"]:
             st["since"], st["cancel"], st["pos"] = now, False, None
@@ -464,7 +560,7 @@ class App:
         st["was"] = down
         if not down or st["pin_hold"] or st["cancel"]:
             return False
-        if any(get_key(k) & 0x8000 for k in self._CANCEL_KEYS):
+        if not (st["on"] and word_down) and has_cancel_key_pressed(sentence_spec, self._CANCEL_KEYS, is_vk_down):
             st["cancel"] = True
             self._sentence_end()
             return False
@@ -489,6 +585,92 @@ class App:
                 logging.exception("sentence")
         return True
 
+    def _screen_end(self):
+        st = self.__dict__.get("_screen_state")
+        if st and st["on"]:
+            st["on"] = False
+            st["token"] += 1
+            if self.ocr:
+                self.ocr.thaw()
+            self.ui.call(self.gui.freeze.hide)
+
+    def _screen_step(self, is_vk_down=None):
+        """Hold the screen key to freeze one monitor and show its translated text."""
+        from ocrword import cursor_pos
+        if is_vk_down is None:
+            get_key = ctypes.windll.user32.GetAsyncKeyState
+            is_vk_down = lambda vk: bool(get_key(vk) & 0x8000)  # noqa: E731
+        st = self.__dict__.setdefault("_screen_state", {"was": False, "on": False, "token": 0})
+        screen_spec = self._hotkey_spec("screen_key")
+        down = bool(self.cfg["enabled"] and is_hotkey_down(screen_spec, is_vk_down))
+        if down and not st["was"]:
+            st["on"] = True
+            st["token"] += 1
+            self._screen_begin(cursor_pos(), st["token"])
+        elif not down and st["was"]:
+            self._screen_end()
+        st["was"] = down
+        return down
+
+    def _screen_begin(self, pos, token):
+        self._sentence_end()
+        self.ui.call(self.overlay.hide)
+        try:
+            from gui import native
+            left, top, right, bottom = native.monitor_rect(*pos)
+            w, h, data = self.ocr.freeze(left, top, right - left, bottom - top)
+            self.ui.call(self.gui.freeze.show, (left, top), w, h, data, cfg_key_name(self.cfg["screen_key"]))
+            self.ui.call(self.gui.freeze.screen_mode, True)
+            self.ui.call(self.gui.freeze.screen_translation, "", "Reading screen…")
+        except Exception:  # noqa
+            logging.exception("screen translation capture")
+            return
+
+        def run():
+            def active():
+                state = self.__dict__.get("_screen_state", {})
+                return state.get("on") and token == state.get("token")
+
+            try:
+                self.ocr.scale = self.cfg["scale"]
+                source = self.ocr.screen_text(left, top, w, h, cancelled=lambda: not active())
+                if not active():
+                    return
+                if not source.strip():
+                    self.ui.call(self.gui.freeze.screen_translation, "No text was found on this screen.", "")
+                    return
+                limit = 2800
+                chunks, current = [], ""
+                for paragraph in source.splitlines():
+                    if len(current) + len(paragraph) + 1 > limit and current:
+                        chunks.append(current.strip())
+                        current = ""
+                    current += paragraph + "\n"
+                if current.strip():
+                    chunks.append(current.strip())
+                translations = []
+                for index, chunk in enumerate(chunks):
+                    if not active():
+                        return
+                    cached = self.translator.cached(" ".join(chunk.split()), self.cfg["sentence_lang"],
+                                                    source_lang=self.cfg["lang"])
+                    translations.append(cached if cached is not None else
+                                        self.translator.translate(chunk, self.cfg["sentence_lang"],
+                                                                  source_lang=self.cfg["lang"]))
+                    if not active():
+                        return
+                    self.ui.call(self.gui.freeze.screen_translation, "\n\n".join(translations),
+                                 f"Translating · {index + 1}/{len(chunks)}")
+                if not active():
+                    return
+                self.ui.call(self.gui.freeze.screen_translation, "\n\n".join(translations), "Google Translate")
+            except Exception:  # noqa
+                logging.exception("screen translation")
+                if active():
+                    self.ui.call(self.gui.freeze.screen_translation,
+                                 "Couldn’t translate this screen. Check the internet connection.", "")
+        threading.Thread(target=run, daemon=True).start()
+
     def _sentence_begin(self, pos):
         """Pauses the monitor under the cursor when a full-screen game is in front (tooltips stay readable);
         on the ordinary desktop nothing is paused, the sentence is simply read."""
@@ -505,9 +687,12 @@ class App:
             logging.exception("freeze")
 
     def _sentence_end(self):
-        st = self._sst
+        st = self.__dict__.get("_sst")
+        if not st:
+            return
         if st["on"]:
-            self.ocr.thaw()
+            if self.ocr:
+                self.ocr.thaw()
             self.ui.call(self.gui.freeze.hide)
             self.ui.call(self.overlay.hide)
             self.ui.call(self.highlight.hide)
@@ -515,18 +700,22 @@ class App:
         st["pos"] = None
         self._sentence_key = None
 
+    def _min_alpha(self):
+        return 2 if self.cfg["lang"] == "de" else 1
+
     def sentence_at(self, pos):
         t0 = time.perf_counter()
         self.ocr.scale = self.cfg["scale"]
         ctx = self.ocr.sentence_at(*pos, score=self.engine.reading_score)
-        if ctx is None or sum(ch.isalpha() for ch in ctx.word) < 2:
+        if ctx is None or sum(ch.isalpha() for ch in ctx.word) < self._min_alpha():
             if self._sentence_key is not None:
                 self.ui.call(self.overlay.hide)
                 self.ui.call(self.highlight.hide)
             self._sentence_key = None
             return
+        src_lang = self.cfg["lang"]
         lo, hi = sentence_span(ctx.tokens, ctx.idx)
-        text = join_lines(ctx.tokens[lo:hi + 1])
+        text = join_lines(ctx.tokens[lo:hi + 1], space_delimited=get_lang(src_lang).space_delimited)
         flat = [r for rs in (ctx.rects or [])[lo:hi + 1] for r in rs]
         avoid = (min(r[1] for r in flat), max(r[1] + r[3] for r in flat)) if flat else None
         if self.cfg["highlight"] and flat:
@@ -537,7 +726,7 @@ class App:
         lang = self.cfg["sentence_lang"]
         x, y = pos
         word = ctx.word
-        cached = self.translator.cached(" ".join(text.split()), lang)
+        cached = self.translator.cached(" ".join(text.split()), lang, source_lang=src_lang)
         if cached is not None:
             self._sentence_shown(text, cached, "", word, x, y, avoid, t0)
             return
@@ -546,7 +735,7 @@ class App:
         def run():
             import translate
             try:
-                out, note = self.translator.translate(text, lang), ""
+                out, note = self.translator.translate(text, lang, source_lang=src_lang), ""
             except translate.TranslateError as e:
                 logging.info("translate: %s", e)
                 out, note = "", "Couldn’t reach Google Translate. Check the internet connection."
@@ -570,7 +759,7 @@ class App:
             self.current_word = None
             self.ui.call(self.highlight.hide)
             return None
-        if sum(ch.isalpha() for ch in ctx.word) < 2:     # "$", "146", "§": prices, numbers, icons
+        if sum(ch.isalpha() for ch in ctx.word) < self._min_alpha():  # "$", "146", "§": prices, numbers, icons
             self.current_word = None
             self.ui.call(self.highlight.hide)
             return None
@@ -588,7 +777,7 @@ class App:
                         ctx, entries, word = more, e2, w2
         word = word or ctx.word
         self._last_ctx = ctx
-        self._ctx_text = sentence_around(ctx.tokens, ctx.idx)
+        self._ctx_text = sentence_around(ctx.tokens, ctx.idx, space_delimited=get_lang(self.cfg["lang"]).space_delimited)
         self._avoid = None
         if ctx.rects:                                     # the text block on screen: the card must not cover it
             flat = [r for rs in ctx.rects for r in rs]
@@ -605,7 +794,7 @@ class App:
             self.ui.call(self.overlay.show_note, word, "Searching online…", x, y, self._avoid)
 
             def fetch():                            # the network never blocks cursor tracking
-                res = self.engine.online.lookup(word)
+                res = self.engine.online.lookup(word, lang=self.cfg["lang"])
                 if self.current_word == shown_key:
                     self._shown(res, word, x, y, "online" if res else "", t0)
             threading.Thread(target=fetch, daemon=True).start()
@@ -736,7 +925,7 @@ class App:
             if self.init_ocr():
                 self._start_worker()
             self.refresh_window()
-            if not self.engine.has_offline and not self.cfg["dict_offered"]:
+            if self.cfg["lang"] == "de" and not self.engine.has_offline and not self.cfg["dict_offered"]:
                 self.start_dictionary_build(ask=True)
             self.check_updates()
             if self.words.backup():

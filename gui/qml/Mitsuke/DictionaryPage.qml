@@ -75,7 +75,7 @@ Page {
                         width: parent.width - 60
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
-                        Label { text: "Offline dictionary"; textStyle: "headline"; font.pointSize: 0.75 * (14.5) }
+                        Label { text: (App.state.langName || "") + " offline dictionary"; textStyle: "headline"; font.pointSize: 0.75 * (14.5) }
                         Label { width: parent.width; text: dp.st.dictStatus || ""; textStyle: "footnote"; color: Theme.label3; wrapMode: Text.WordWrap }
                     }
                 }
@@ -132,11 +132,13 @@ Page {
             iconColor: "#8e8e93"
             footer: "Dictionary data © Wiktionary contributors, CC BY-SA 4.0. The ready-made dictionary is rebuilt from Wiktionary every month."
             SettingRow {
+                visible: (App.state.lang || "de") === "de"
                 title: "German definitions"
                 desc: "Definitions from the German Wiktionary. Applies after the next update."
                 GlassSwitch { checked: !!App.settings.german_definitions; onToggled: (v) => App.set("german_definitions", v) }
             }
             SettingRow {
+                visible: (App.state.lang || "de") === "de"
                 title: "Build from Wiktionary"
                 desc: "Builds the dictionary on this computer from the newest Wiktionary data (4.3 GB download, 5–15 minutes) instead of the ready-made one."
                 GlassButton { text: "Build…"; small: true; enabled: !dp.st.building; onClicked: dp.buildLocally() }

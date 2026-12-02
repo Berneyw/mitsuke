@@ -82,38 +82,50 @@ Page {
             title: "Scanning"; icon: "viewfinder"; iconColor: "#0a84ff"; query: sp.query
             subtitle: "How Mitsuke reads the word under your cursor in the game."
             SettingRow {
-                title: "Scan key"; desc: "Hold this key and point at a word."; keywords: "trigger hotkey modifier"
+                title: "Learning language"
+                desc: "Language Mitsuke reads on screen and looks up."
+                keywords: "language source ocr german japanese korean"
                 PopupButton {
-                    options: [{ label: "Shift", value: "shift" }, { label: "Ctrl", value: "ctrl" }, { label: "Alt", value: "alt" }]
-                    value: sp.s.key
-                    onSelected: (v) => App.set("key", v)
+                    minWidth: 160
+                    options: App.sourceLanguages.map((l) => ({ label: l.label, value: l.code }))
+                    value: sp.s.lang || "de"
+                    onSelected: (v) => App.set("lang", v)
+                }
+            }
+            SettingRow {
+                title: "Scan key"; desc: "Hold this key and point at a word."; keywords: "trigger hotkey modifier"
+                HotkeyRecorder {
+                    settingKey: "key"
+                    value: sp.s.key || "shift"
                 }
             }
             SettingRow {
                 title: "Sentence key"
                 desc: "Hold this key to translate the whole sentence under the cursor. In a full-screen game the picture pauses, so tooltips that vanish when the mouse moves stay readable."
                 keywords: "sentence translate translation freeze pause tooltip hotkey"
-                PopupButton {
-                    options: [{ label: "Off", value: "off" }, { label: "Shift", value: "shift" },
-                              { label: "Ctrl", value: "ctrl" }, { label: "Alt", value: "alt" }]
-                    value: sp.s.sentence_key
-                    onSelected: (v) => App.set("sentence_key", v)
+                HotkeyRecorder {
+                    settingKey: "sentence_key"
+                    value: sp.s.sentence_key || "ctrl"
+                }
+            }
+            SettingRow {
+                title: "Whole screen key"
+                desc: "Hold to freeze the monitor and translate all visible text. The translation appears on a glass panel."
+                keywords: "screen translate translation monitor full screen hotkey"
+                HotkeyRecorder {
+                    settingKey: "screen_key"
+                    value: sp.s.screen_key || "alt"
                 }
             }
             SettingRow {
                 title: "Translate sentences into"
                 desc: "Sentences are translated by Google Translate, so this needs the internet. Words still come from the offline dictionary."
                 keywords: "sentence translation language target google"
-                enabled: sp.s.sentence_key !== "off"
+                enabled: (!!sp.s.sentence_key && sp.s.sentence_key !== "none" && sp.s.sentence_key !== "off")
+                      || (!!sp.s.screen_key && sp.s.screen_key !== "none" && sp.s.screen_key !== "off")
                 PopupButton {
                     minWidth: 130
-                    options: [{ label: "English", value: "en" }, { label: "Русский", value: "ru" },
-                              { label: "Українська", value: "uk" }, { label: "Polski", value: "pl" },
-                              { label: "Türkçe", value: "tr" }, { label: "Español", value: "es" },
-                              { label: "Français", value: "fr" }, { label: "Italiano", value: "it" },
-                              { label: "Português", value: "pt" }, { label: "Nederlands", value: "nl" },
-                              { label: "Čeština", value: "cs" }, { label: "日本語", value: "ja" },
-                              { label: "中文", value: "zh-CN" }, { label: "한국어", value: "ko" }]
+                    options: App.targetLanguages
                     value: sp.s.sentence_lang
                     onSelected: (v) => App.set("sentence_lang", v)
                 }
@@ -216,7 +228,7 @@ Page {
                 PopupButton {
                     minWidth: 170
                     options: [{ label: "Native speakers", value: "recordings", desc: "Recordings from Wiktionary; the Windows voice when there's none." },
-                              { label: "Windows voice", value: "voice", desc: "Always the German voice built into Windows." }]
+                              { label: "Windows voice", value: "voice", desc: "Always the " + (App.state.langName || "") + " voice built into Windows." }]
                     value: sp.s.pron_source
                     onSelected: (v) => App.set("pron_source", v)
                 }
@@ -237,16 +249,27 @@ Page {
                 GlassSwitch { checked: !!sp.s.pron_autoplay; onToggled: (v) => App.set("pron_autoplay", v) }
             }
             SettingRow {
-                title: "Try it"; desc: App.state.voiceAvailable ? "“Abschlussball” — no recording exists, so the Windows voice reads it."
-                                                               : "No German Windows voice is installed: only recordings play."
+                title: "Try it"
+                desc: {
+                    const samples = App.audioSamples || []
+                    const second = samples.length > 1 ? samples[1].word : (samples.length ? samples[0].word : "")
+                    return App.state.voiceAvailable
+                        ? (second ? "“" + second + "” — no recording exists, so the Windows voice reads it."
+                                  : "Plays a sample recording or the Windows voice.")
+                        : "No " + (App.state.langName || "") + " Windows voice is installed: only recordings play."
+                }
                 keywords: "test listen"
                 Row {
                     spacing: 8
-                    SpeakButton { word: "Haus"; audio: [{ f: "De-Haus.ogg", r: "" }] }
-                    Label { text: "Haus"; textStyle: "body"; anchors.verticalCenter: parent.verticalCenter }
-                    Item { width: 8; height: 1 }
-                    SpeakButton { word: "Abschlussball"; audio: [] }
-                    Label { text: "Abschlussball"; textStyle: "body"; anchors.verticalCenter: parent.verticalCenter }
+                    Repeater {
+                        model: App.audioSamples || []
+                        delegate: Row {
+                            spacing: 8
+                            Item { visible: index > 0; width: 4; height: 1 }
+                            SpeakButton { word: modelData.word; audio: modelData.audio }
+                            Label { text: modelData.word; textStyle: "body"; anchors.verticalCenter: parent.verticalCenter }
+                        }
+                    }
                 }
             }
         }

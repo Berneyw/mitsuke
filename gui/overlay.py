@@ -13,9 +13,8 @@ from PySide6.QtGui import QCursor, QGuiApplication, QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 import render as R
+from hotkeys import format_hotkey
 from . import native
-
-KEY_NAMES = {"shift": "Shift", "ctrl": "Ctrl", "alt": "Alt"}
 
 
 # ---------------------------------------------------------------- coordinates
@@ -269,13 +268,13 @@ class CardOverlay(_LiveGlass):
                           x, y, avoid)
             return
         base = {"entries": c["card_entries"], "senses": c["card_senses"], "examples": c["card_examples"],
-                "german": c["german_definitions"], "german_max": 1, "compact_rest": True}
+                "german": c["german_definitions"], "german_max": 1, "compact_rest": True, "lang": c["lang"]}
         levels = [base, dict(base, examples=False), dict(base, examples=False, senses=min(2, base["senses"])),
                   dict(base, examples=False, senses=1, entries=min(2, base["entries"])),
                   dict(base, examples=False, senses=1, entries=1, german=False)]
         variants = [R.build(entries, query, source, o) for o in levels]
         if c["pin_double_tap"]:
-            key = KEY_NAMES.get(c["key"], "Shift")
+            key = format_hotkey(c["key"])
             for v in variants:
                 v.append(("para", f"Double-tap {key} to pin this card", "meta", None))
         self._present(variants, x, y, avoid)
@@ -342,7 +341,7 @@ def sentence_lines(text, translation, note, cfg, pinned):
     if translation:
         meta = "Google Translate"
         if not pinned and cfg["pin_double_tap"]:
-            meta += f" · double-tap {KEY_NAMES.get(cfg['sentence_key'], 'Ctrl')} to pin"
+            meta += f" · double-tap {format_hotkey(cfg['sentence_key'])} to pin"
         lines.append(("para", meta, "meta", None))
     return lines
 
@@ -378,11 +377,22 @@ class FreezeOverlay:
                 native.to_top(int(other.winId()))
 
     def hide(self):
+        self.screen_mode(False)
         if self.win.isVisible():
             self.win.setProperty("shown", False)
             self.win.hide()
             self.win.setProperty("source", "")
         self.gui.backdrop.images.pop("freeze", None)
+
+    def screen_translation(self, text, status=""):
+        self.win.setProperty("screenTranslate", True)
+        self.win.setProperty("screenText", text)
+        self.win.setProperty("screenStatus", status)
+
+    def screen_mode(self, enabled):
+        self.win.setProperty("screenTranslate", enabled)
+        self.win.setProperty("screenText", "")
+        self.win.setProperty("screenStatus", "")
 
 
 class Highlighter:
@@ -496,7 +506,7 @@ class PinnedCard(_LiveGlass):
         w, c = self.win, app.cfg
         native.overlay_window(int(w.winId()), click_through=False)
         opts = {"entries": 6, "senses": c["card_senses"], "examples": c["card_examples"],
-                "german": c["german_definitions"], "german_max": 2}
+                "german": c["german_definitions"], "german_max": 2, "lang": c["lang"]}
         self.lines = lines if lines is not None else R.build(entries, query, source, opts)
         s, r = screen_at(x, y)
         self.dpr, self.origin = r, (s.geometry().x(), s.geometry().y())

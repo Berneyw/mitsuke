@@ -114,8 +114,9 @@ def build(entries, query, source="", opts=None):
         n = len(entries) - o["entries"]
         out.append(("para", f"{n} more result{'s' if n > 1 else ''} — open Mitsuke to see all", "meta", None))
     if source == "online":
-        out.append(("para", "From Wiktionary online · gender appears once the offline dictionary is installed",
-                    "meta", None))
+        note = ("From Wiktionary online · gender appears once the offline dictionary is installed"
+                if o.get("lang", "de") == "de" else "From Wiktionary online")
+        out.append(("para", note, "meta", None))
     return out
 
 

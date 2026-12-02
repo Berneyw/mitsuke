@@ -76,8 +76,8 @@ class Gui(QObject):
         self.qapp.setFont(f)
         self._invoke.connect(self._run, Qt.ConnectionType.QueuedConnection)
 
-        from .audio import Player, german_voice_available
-        self.voice_available = german_voice_available()
+        from .audio import Player, voice_available
+        self.voice_available = voice_available(app.cfg["lang"])
         self.player = Player(app.data_dir, on_state=lambda key, playing: self.call(self.bridge.set_playing, key, playing))
         self.player.volume = app.cfg["pron_volume"]
         self.bridge = Bridge(app)
@@ -230,6 +230,7 @@ class Gui(QObject):
             pass
 
     def hide_window(self):
+        self.app.set_recording_hotkey(False)
         self._remember_geometry()
         self.main.hide()
         if not self.app.cfg["tray_hint_shown"]:            # once, not after every start
@@ -284,12 +285,18 @@ class Gui(QObject):
 
     def settings_reloaded(self):
         self.apply_material()
+        self.reload_lang()
+
+    def reload_lang(self):
+        from .audio import voice_available
+        self.player.stop()
+        self.voice_available = voice_available(self.app.cfg["lang"])
         self.bridge.refresh()
 
     # ------------------------------------------------------------------ pronunciation
     def speak(self, key, word, audio):
         src = self.app.cfg["pron_source"]
-        self.player.play(key, word, audio, source=src, voice_fallback=self.voice_available)
+        self.player.play(key, word, audio, source=src, voice_fallback=self.voice_available, lang=self.app.cfg["lang"])
 
     # ------------------------------------------------------------------ overlays
     def pin(self, entries, word, src, context, x, y):

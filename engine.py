@@ -4,6 +4,7 @@ import threading
 from collections import OrderedDict
 
 from dictcore import Dictionary
+from langs import dict_path, is_valid_lang
 from online import Online
 
 DB_NAME = "dict.sqlite"
@@ -12,12 +13,21 @@ DB_NAME = "dict.sqlite"
 class Engine:
     def __init__(self, cfg, data_dir, cache_size=4096):
         self.cfg, self.dir = cfg, data_dir
-        self.db_path = os.path.join(data_dir, DB_NAME)
+        raw_lang = cfg["lang"] if "lang" in cfg.data else "de"
+        self.lang = raw_lang if is_valid_lang(raw_lang) else "de"
+        self.db_path = str(dict_path(data_dir, self.lang))
         self.online = Online(os.path.join(data_dir, "online_cache.sqlite"))
         self.dict = None
         self._lock = threading.Lock()
         self._cache, self._cache_size = OrderedDict(), cache_size
         self._stats = ""
+        self.reload()
+
+    def set_lang(self, lang: str):
+        norm = lang if is_valid_lang(lang) else "de"
+        with self._lock:
+            self.lang = norm
+            self.db_path = str(dict_path(self.dir, norm))
         self.reload()
 
     @property
@@ -43,6 +53,7 @@ class Engine:
                 self.dict.db.close()
             self.dict = None
             self._cache.clear()
+            self._stats = ""
 
     def reload(self):
         self.close()
@@ -56,19 +67,20 @@ class Engine:
                     self.dict = None
 
     def lookup_offline(self, word):
+        key = (self.lang, word)
         with self._lock:
-            if word in self._cache:
-                self._cache.move_to_end(word)
-                return self._cache[word]
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
             res = self.dict.lookup(word) if self.dict else []
-            self._cache[word] = res
+            self._cache[key] = res
             if len(self._cache) > self._cache_size:
                 self._cache.popitem(last=False)
             return res
 
     def lookup_context(self, ctx):
         """Слово под курсором с учётом строки (Context из ocrword) -> (entries, слово для заголовка/онлайна)."""
-        key = ("ctx",) + ctx.key()
+        key = ("ctx", self.lang) + ctx.key()
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -97,7 +109,7 @@ class Engine:
         if entries:
             return entries, "offline"
         if self.cfg["online_fallback"]:
-            entries = self.online.lookup(word)
+            entries = self.online.lookup(word, lang=self.lang)
             if entries:
                 return entries, "online"
         return [], ""

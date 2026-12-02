@@ -239,12 +239,25 @@ class Ocr:
         except ImportError as e:
             raise OcrUnavailable(f"не установлен пакет winrt: {e}") from e
         self._SB, self._fmt, self._alpha = SoftwareBitmap, BitmapPixelFormat.BGRA8, BitmapAlphaMode.PREMULTIPLIED
-        language = Language(lang)
-        if not OcrEngine.is_language_supported(language):
+        self._Language = Language
+        self._OcrEngine = OcrEngine
+        self.lang = lang
+        self.bcp47 = lang
+        self.engine = None
+        self.set_lang(lang)
+
+    def set_lang(self, lang="de"):
+        from langs import get_lang, is_valid_lang
+        tag = get_lang(lang).bcp47 if is_valid_lang(lang) else lang
+        language = self._Language(tag)
+        if not self._OcrEngine.is_language_supported(language):
             raise OcrUnavailable("lang-missing")
-        self.engine = OcrEngine.try_create_from_language(language)
-        if self.engine is None:
+        eng = self._OcrEngine.try_create_from_language(language)
+        if eng is None:
             raise OcrUnavailable("lang-missing")
+        self.lang = lang
+        self.bcp47 = tag
+        self.engine = eng
 
     def _sct(self):
         s = getattr(self._tls, "sct", None)
@@ -262,6 +275,44 @@ class Ocr:
         shot = self._sct().grab({"left": left, "top": top, "width": w, "height": h})
         self.frozen = (left, top, Image.frombuffer("RGBA", (shot.width, shot.height), shot.bgra, "raw", "BGRA", 0, 1))
         return shot.width, shot.height, shot.bgra
+
+    def screen_text(self, left, top, w, h, tile_w=1800, tile_h=1200, cancelled=None):
+        """Read a full monitor in bounded tiles; keeps OCR bitmaps small and returns text in screen order."""
+        _, _, image = self.frozen
+        rows = []
+        overlap = 48
+        def positions(size, tile):
+            if size <= tile:
+                return [0]
+            count = (size - tile + tile - overlap - 1) // (tile - overlap) + 1
+            return [round(i * (size - tile) / (count - 1)) for i in range(count)]
+
+        for y in positions(h, tile_h):
+            for x in positions(w, tile_w):
+                if cancelled and cancelled():
+                    return ""
+                part = image.crop((x, y, min(x + tile_w, w), min(y + tile_h, h)))
+                scale = min(1.0, 1800 / max(part.size))
+                if scale < 1:
+                    from PIL import Image
+                    part = part.resize((round(part.width * scale), round(part.height * scale)), Image.Resampling.LANCZOS)
+                bmp = self._SB.create_copy_from_buffer(part.tobytes("raw", "BGRA"), self._fmt,
+                                                       part.width, part.height, self._alpha)
+                result = self.engine.recognize_async(bmp).get()
+                for line in result.lines:
+                    text = " ".join(word.text for word in line.words).strip()
+                    if text:
+                        box = line.bounding_rect
+                        rows.append((y + box.y / scale, x + box.x / scale, text))
+        rows.sort(key=lambda row: (round(row[0] / 12), row[1]))
+        unique = []
+        seen = set()
+        for y, x, text in rows:
+            key = (round(y / 20), text.casefold())
+            if key not in seen:
+                seen.add(key)
+                unique.append((y, x, text))
+        return "\n".join(row[2] for row in unique)
 
     def thaw(self):
         self.frozen = None

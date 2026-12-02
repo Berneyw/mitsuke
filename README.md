@@ -22,6 +22,8 @@ German definitions and examples — without leaving the game.
   translation appears, into English or another language of your choice (by Google Translate, online). In a
   full-screen game the picture pauses while the key is held, so tooltips that vanish as soon as the mouse moves
   can be read — and looked up word by word — at leisure.
+- **Translate the whole screen** by holding Alt (configurable): Mitsuke freezes the monitor, reads visible
+  text in small OCR tiles and presents the translation on a scrollable glass panel.
 - **Pin a card** with a double-tap of the key to scroll it, move it and save the word.
 - **History** of every word you looked up, with the sentence it was in and how often it came up.
 - **My Words**: saved words with the sentence they came from, spaced-repetition review and Anki export.

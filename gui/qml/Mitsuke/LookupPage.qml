@@ -36,7 +36,7 @@ Page {
             id: search
             search: true
             width: Math.min(420, Math.max(220, lp.width - 420))
-            placeholder: "Search German words or phrases"
+            placeholder: "Search " + (App.state.langName || "German") + " words or phrases"
             backdrop: lp.stageTex; backdropItem: lp.stage
             onEdited: (t) => { debounce.restart(); if (!t) App.search("", false) }
             onSubmitted: (t) => { debounce.stop(); App.search(t, true) }
@@ -166,7 +166,8 @@ Page {
             Label {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: lp.res.empty === "none" ? "No results for “" + lp.res.query + "”" : "Look up any German word"
+                text: lp.res.empty === "none" ? "No results for “" + lp.res.query + "”"
+                                              : "Look up any " + (App.state.langName || "German") + " word"
                 textStyle: "title2"
             }
             Label {
@@ -177,13 +178,16 @@ Page {
                 color: Theme.label3
                 lineHeight: 1.2
                 text: lp.res.empty === "none"
-                      ? "Check the spelling, or try the dictionary form — for example “gehen” instead of “ging”."
+                      ? (App.state.lang === "de"
+                         ? "Check the spelling, or try the dictionary form — for example “gehen” instead of “ging”."
+                         : "Check the spelling, or try the dictionary form.")
                         + (App.state.hasOffline ? "" : "\nThe offline dictionary isn’t installed yet, so only online results are available.")
-                      : "Type in the search field, or hold " + (App.state.keyName || "Shift") + " over a word in the game.\nPhrases and separable verbs work too."
+                      : "Type in the search field, or hold " + (App.state.keyName || "Shift") + " over a word in the game."
+                        + (App.state.lang === "de" ? "\nPhrases and separable verbs work too." : "")
             }
             Item { width: 1; height: 12 }
             GlassButton {
-                visible: lp.res.empty === "none" && !App.state.hasOffline
+                visible: lp.res.empty === "none" && !App.state.hasOffline && App.state.lang === "de"
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Download Offline Dictionary"
                 kind: "primary"
@@ -199,7 +203,7 @@ Page {
                     width: parent.width
                     spacing: 10
                     readonly property var recent: App.state.recent && App.state.recent.length ? App.state.recent
-                                                  : ["räumt auf", "auf jeden Fall", "warten auf", "Kühlschrank"]
+                                                  : (App.state.tryWords || ["räumt auf", "auf jeden Fall", "warten auf", "Kühlschrank"])
                     Row {
                         anchors.horizontalCenter: parent.horizontalCenter
                         spacing: 6

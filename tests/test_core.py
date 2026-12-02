@@ -450,3 +450,250 @@ def test_sentence_key():
     main.App.set_setting(app, "key", "alt")
     assert (app.cfg["key"], app.cfg["sentence_key"]) == ("alt", "ctrl")
     assert parse([[["Prom ", "Abschlussball ", None], ["is near.", "ist nah.", None]], None, "de"]) == "Prom is near."
+
+
+def test_hotkeys():
+    from hotkeys import (
+        format_hotkey,
+        has_cancel_key_pressed,
+        is_hotkey_down,
+        normalize_hotkey,
+        parse_hotkey,
+        qt_event_to_hotkey,
+        qt_mouse_to_hotkey,
+    )
+    assert normalize_hotkey("Shift+Ctrl+A") == "ctrl+shift+a"
+    assert normalize_hotkey("  Alt + Shift + Ctrl + F8 ") == "ctrl+alt+shift+f8"
+    assert normalize_hotkey("shift") == "shift"
+    assert normalize_hotkey("ctrl") == "ctrl"
+    assert normalize_hotkey("alt") == "alt"
+    assert normalize_hotkey("") == "none"
+    assert normalize_hotkey("none") == "none"
+    assert normalize_hotkey("off") == "none"
+    assert normalize_hotkey("Ctrl+Mouse4") == "ctrl+xbutton1"
+
+    for bad in ("banana", "ctrl+", "ctrl+shift", "ctrl+q+w", "unknown+a", 123):
+        try:
+            normalize_hotkey(bad)
+            assert False, f"expected ValueError for {bad!r}"
+        except ValueError:
+            pass
+
+    assert format_hotkey("ctrl+q") == "Ctrl + Q"
+    assert format_hotkey("xbutton1") == "Mouse 4"
+    assert format_hotkey("xbutton2") == "Mouse 5"
+    assert format_hotkey("mbutton") == "Middle Mouse"
+    assert format_hotkey("none") == "Off"
+    assert format_hotkey("caps_lock") == "Caps Lock"
+
+    bare = parse_hotkey("shift")
+    assert bare.is_bare_modifier and bare.enabled and bare.vk is None and bare.modifiers == frozenset({0x10})
+    assert is_hotkey_down(bare, lambda vk: vk == 0x10)
+    assert not is_hotkey_down(bare, lambda vk: vk in (0x10, 0x11))
+
+    combo = parse_hotkey("ctrl+q")
+    assert not combo.is_bare_modifier and combo.enabled and combo.vk == 0x51 and combo.modifiers == frozenset({0x11})
+    assert is_hotkey_down(combo, lambda vk: vk in (0x11, 0x51))
+    assert not is_hotkey_down(combo, lambda vk: vk in (0x11, 0x10, 0x51))     # extra Shift must reject Ctrl+Q
+    assert not is_hotkey_down(combo, lambda vk: vk == 0x51)                  # missing Ctrl
+
+    xb1 = parse_hotkey("xbutton1")
+    xb2 = parse_hotkey("ctrl+xbutton2")
+    assert is_hotkey_down(xb1, lambda vk: vk == 0x05)
+    assert not is_hotkey_down(xb1, lambda vk: vk in (0x05, 0x11))
+    assert is_hotkey_down(xb2, lambda vk: vk in (0x11, 0x06))
+
+    disabled = parse_hotkey("none")
+    assert not disabled.enabled
+    assert not is_hotkey_down(disabled, lambda _vk: True)
+
+    cancel_vks = [0x01, 0x04, 0x43, 0x51]
+    assert has_cancel_key_pressed(parse_hotkey("ctrl"), cancel_vks, lambda vk: vk in (0x11, 0x43))
+    assert not has_cancel_key_pressed(combo, cancel_vks, lambda vk: vk in (0x11, 0x51))
+    assert has_cancel_key_pressed(combo, cancel_vks, lambda vk: vk in (0x11, 0x51, 0x43))
+
+    assert qt_event_to_hotkey(0x51, 0x04000000) == "ctrl+q"
+    assert qt_event_to_hotkey(0x01000020, 0x02000000) == "shift"
+    assert qt_event_to_hotkey(0x01000020, 0x04000000 | 0x02000000) is None
+    assert qt_event_to_hotkey(0x01000002, 0x02000000) == "shift+tab"
+    assert qt_event_to_hotkey(0x7E, 0x02000000) == "shift+grave"
+    # non-English layout (e.g. Russian Cyrillic 'Й' 0x0419 with Ctrl + scan code 0x10 -> Q)
+    assert qt_event_to_hotkey(0x0419, 0x04000000, scan_code=0x10, vk_from_scan=lambda sc: 0x51 if sc == 0x10 else 0) == "ctrl+q"
+    assert qt_event_to_hotkey(0x0419, 0x04000000, scan_code=0x10, vk_from_scan=lambda _sc: 0) is None
+    assert qt_mouse_to_hotkey(0x08, 0x04000000) == "ctrl+xbutton1"
+    assert qt_mouse_to_hotkey(0x10, 0) == "xbutton2"
+    assert qt_mouse_to_hotkey(0x04, 0x08000000) == "alt+mbutton"
+
+
+def test_hotkey_config_and_conflict():
+    import json
+    from config import Config
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "config.json")
+    json.dump({
+        "key": "Shift+Ctrl+Q",
+        "sentence_key": "bad_hotkey",
+        "screen_key": "off",
+        "hold_ms": 220,
+    }, open(p, "w"))
+    c = Config(p)
+    assert c["key"] == "ctrl+shift+q"
+    assert c["sentence_key"] == "ctrl"           # invalid value fell back to default
+    assert c["screen_key"] == "none"             # legacy "off" migrated to "none"
+    assert c["hold_ms"] == 220
+
+    assert c.hotkey_conflict("screen_key", "ctrl+shift+q") == "key"
+    assert c.hotkey_conflict("screen_key", "none") is None
+    assert c.hotkey_conflict("key", "ctrl+shift+q") is None
+    c.set("screen_key", "Alt+F4")
+    assert c["screen_key"] == "alt+f4"
+    try:
+        c.set("key", "not_a_key")
+        assert False, "expected ValueError on invalid hotkey"
+    except ValueError:
+        pass
+    assert c["key"] == "ctrl+shift+q"
+
+    import main, threading
+    app = types.SimpleNamespace(cfg=c, recording_hotkey=threading.Event(), _hotkey_cache={})
+    main.App.set_recording_hotkey(app, True)
+    assert app.recording_hotkey.is_set()
+    main.App.set_recording_hotkey(app, False)
+    assert not app.recording_hotkey.is_set()
+    spec = main.App._hotkey_spec(app, "screen_key")
+    assert spec.spec == "alt+f4" and main.App._spec_down(spec, lambda vk: vk in (0x12, 0x73))
+
+
+def test_langs_and_config():
+    import json
+    import translate
+    from config import CHOICES, Config
+    from langs import LANGUAGES, TARGET_LANGUAGES, dict_path, get_lang, is_valid_lang
+
+    assert set(LANGUAGES) == {"de", "ja", "ko"}
+    assert is_valid_lang("de") and is_valid_lang("ja") and is_valid_lang("ko") and not is_valid_lang("fr")
+    de, ja, ko = get_lang("de"), get_lang("ja"), get_lang("ko")
+    assert (de.bcp47, de.ocr_capability, de.space_delimited) == ("de-DE", "Language.OCR~~~de-DE", True)
+    assert (ja.bcp47, ja.ocr_capability, ja.space_delimited) == ("ja-JP", "Language.OCR~~~ja-JP", False)
+    assert (ko.bcp47, ko.ocr_capability, ko.space_delimited) == ("ko-KR", "Language.OCR~~~ko-KR", True)
+    assert ja.wikimedia_prefix == "Ja-" and ko.wikimedia_prefix == "Ko-"
+    assert len(ja.audio_samples) >= 2 and len(ko.audio_samples) >= 2
+    assert dict_path("data", "de").name == "dict.sqlite"
+    assert dict_path("data", "ja").name == "dict_ja.sqlite"
+    assert dict_path("data", "ko").name == "dict_ko.sqlite"
+    assert CHOICES["sentence_lang"] == tuple(c for c, _ in TARGET_LANGUAGES)
+    assert translate.LANGUAGES == TARGET_LANGUAGES
+
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "config.json")
+    json.dump({"lang": "ja"}, open(p, "w"))
+    assert Config(p)["lang"] == "ja"
+    json.dump({"lang": "ko"}, open(p, "w"))
+    assert Config(p)["lang"] == "ko"
+    json.dump({"lang": "invalid_lang"}, open(p, "w"))
+    assert Config(p)["lang"] == "de"
+    c = Config(p)
+    try:
+        c.set("lang", "fr")
+        assert False, "expected ValueError for invalid lang"
+    except ValueError:
+        pass
+    c.set("lang", "ja")
+    assert Config(p)["lang"] == "ja"
+
+
+def test_multilang_cache_isolation():
+    import json, sqlite3, time
+    from online import Online, parse_response
+    from translate import Translator
+
+    d = tempfile.mkdtemp()
+    # Pre-seed an existing v2.x online_cache.sqlite with a bare 'de' key ("Haus")
+    op = os.path.join(d, "online_cache.sqlite")
+    odb = sqlite3.connect(op)
+    odb.execute("CREATE TABLE cache(word TEXT PRIMARY KEY, data TEXT, ts REAL)")
+    odb.execute("INSERT INTO cache VALUES(?,?,?)", (
+        "Haus",
+        json.dumps({"de": [{"partOfSpeech": "Noun", "definitions": [{"definition": "house"}]}]}),
+        time.time(),
+    ))
+    odb.commit()
+    odb.close()
+
+    o = Online(op)
+    calls = []
+    payloads = {
+        "猫": {"ja": [{"partOfSpeech": "Noun", "definitions": [{"definition": "cat"}]}]},
+        "Haus": {"ja": [{"partOfSpeech": "Noun", "definitions": [{"definition": "ja-mock"}]}]},
+    }
+    o._fetch = lambda t: (calls.append(t), payloads.get(t))[1]
+    assert o.lookup("Haus", lang="de")[0].en[0]["gloss"] == "house" and calls == []
+    assert o.lookup("Haus", lang="ja")[0].en[0]["gloss"] == "ja-mock" and calls == ["Haus"]
+    assert o.lookup("猫", lang="ja")[0].en[0]["gloss"] == "cat"
+    assert o.lookup("猫", lang="ko") == []
+    assert parse_response(payloads["猫"], lang="ja")[0].en[0]["gloss"] == "cat"
+    assert parse_response(payloads["猫"], lang="de") == []
+
+    # Pre-seed an existing translations.sqlite with a bare 'de' src key
+    tp = os.path.join(d, "translations.sqlite")
+    tdb = sqlite3.connect(tp)
+    tdb.execute("CREATE TABLE sentences(src TEXT, lang TEXT, text TEXT, ts REAL, PRIMARY KEY(src, lang))")
+    tdb.execute("INSERT INTO sentences VALUES(?,?,?,?)", ("Hallo", "en", "Hello (de)", time.time()))
+    tdb.commit()
+    tdb.close()
+
+    tr = Translator(tp)
+    assert tr.cached("Hallo", "en", source_lang="de") == "Hello (de)"
+    assert tr.cached("Hallo", "en", source_lang="ja") is None
+    tr.db.execute("INSERT INTO sentences VALUES(?,?,?,?)", ("ja:猫", "en", "Cat", time.time()))
+    tr.db.commit()
+    assert tr.cached("猫", "en", source_lang="ja") == "Cat"
+    assert tr.cached("猫", "en", source_lang="ko") is None
+    tr.close()
+
+
+def test_multilang_engine_and_audio():
+    import shutil
+    from config import Config
+    from engine import Engine
+    from gui.audio import Player
+
+    d = tempfile.mkdtemp()
+    # Put a German dict.sqlite into data_dir, but NO dict_ja.sqlite
+    de_src = build().db.execute("PRAGMA database_list").fetchone()[2]
+    shutil.copy2(de_src, os.path.join(d, "dict.sqlite"))
+    cfg = Config(os.path.join(d, "config.json"))
+    cfg.set("lang", "ja")
+
+    eng = Engine(cfg, d)
+    assert not eng.has_offline and eng.dict is None
+    seen_calls = []
+    eng.online._fetch = lambda t: (seen_calls.append(t), {
+        "ja": [{"partOfSpeech": "Noun", "definitions": [{"definition": "house"}]}]
+    } if t == "Haus" else None)[1]
+    ents, src = eng.lookup("Haus")
+    assert src == "online" and ents[0].en[0]["gloss"] == "house" and seen_calls == ["Haus"]
+
+    # Switching back to 'de' opens dict.sqlite and clears cache
+    eng.set_lang("de")
+    assert eng.has_offline
+    ents2, src2 = eng.lookup("Haus")
+    assert src2 == "offline" and ents2[0].gender == "n"
+    eng.close()
+
+    # Audio cache paths keep 'de' at root and isolate 'ja'/'ko' in subdirs
+    pl = Player(d)
+    assert os.path.dirname(pl._cache_path("De-Haus.ogg", "de")) == os.path.join(d, "audio")
+    assert os.path.dirname(pl._cache_path("Ja-猫.ogg", "ja")) == os.path.join(d, "audio", "ja")
+    assert os.path.dirname(pl._cache_path("Ko-사랑.ogg", "ko")) == os.path.join(d, "audio", "ko")
+    assert pl._pick_voice([types.SimpleNamespace(language="ja-JP")], "ja").language == "ja-JP"
+    assert pl._pick_voice([types.SimpleNamespace(language="de-DE")], "ko") is None
+
+    import main
+    ja_toks = ["猫", "だ", "。", "図", "書", "館", "で", "本", "を", "読", "む", "。"]
+    assert main.sentence_span(ja_toks, 4) == (3, 11)
+    assert main.join_lines(ja_toks[3:12], space_delimited=False) == "図書館で本を読む。"
+    assert main.sentence_around(ja_toks, 0, space_delimited=False) == "猫だ。"
+    assert main.App._min_alpha(types.SimpleNamespace(cfg={"lang": "de"})) == 2
+    assert main.App._min_alpha(types.SimpleNamespace(cfg={"lang": "ja"})) == 1
+    assert main.App._min_alpha(types.SimpleNamespace(cfg={"lang": "ko"})) == 1

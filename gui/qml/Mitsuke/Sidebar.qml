@@ -46,7 +46,7 @@ Item {
         Column {
             anchors.verticalCenter: parent.verticalCenter
             Label { text: "Mitsuke"; textStyle: "headline"; font.pointSize: 0.75 * (14.5) }
-            Label { text: "German in-game lookup"; textStyle: "footnote"; color: Theme.label3 }
+            Label { text: (App.state.langName || "German") + " in-game lookup"; textStyle: "footnote"; color: Theme.label3 }
         }
     }
 

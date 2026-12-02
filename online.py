@@ -11,8 +11,9 @@ import urllib.parse
 import urllib.request
 
 from dictcore import Entry
+from langs import get_lang, is_valid_lang
 
-UA = "Mitsuke/1.0 (German learning overlay)"
+UA = "Mitsuke/1.0 (Language learning overlay)"
 API = "https://en.wiktionary.org/api/rest_v1/page/definition/"
 POS_MAP = {"noun": "noun", "verb": "verb", "adjective": "adj", "adverb": "adv", "preposition": "prep",
            "conjunction": "conj", "pronoun": "pron", "numeral": "num", "interjection": "intj",
@@ -24,10 +25,11 @@ def _strip(s: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
 
 
-def parse_response(data: dict):
-    """JSON Wiktionary REST -> список Entry (только немецкий раздел)."""
+def parse_response(data: dict, lang: str = "de"):
+    """JSON Wiktionary REST -> список Entry (для выбранного языка)."""
+    key = get_lang(lang).wiktionary_key if is_valid_lang(lang) else lang
     out = []
-    for item in data.get("de", []):
+    for item in data.get(key, []):
         senses = []
         for d in item.get("definitions", []):
             gloss = _strip(d.get("definition", ""))
@@ -56,9 +58,15 @@ class Online:
         self.db.execute("CREATE TABLE IF NOT EXISTS cache(word TEXT PRIMARY KEY, data TEXT, ts REAL)")
         self.db.commit()
 
-    def _cached(self, word):
+    @staticmethod
+    def _cache_key(word: str, lang: str = "de") -> str:
+        # Preserve bare keys for 'de' so existing online_cache.sqlite entries remain valid.
+        return word if lang == "de" else f"{lang}:{word}"
+
+    def _cached(self, word, lang: str = "de"):
+        key = self._cache_key(word, lang)
         with self.lock:
-            r = self.db.execute("SELECT data, ts FROM cache WHERE word=?", (word,)).fetchone()
+            r = self.db.execute("SELECT data, ts FROM cache WHERE word=?", (key,)).fetchone()
         if not r:
             return None
         data = json.loads(r[0])
@@ -66,9 +74,10 @@ class Online:
             return None
         return data
 
-    def _store(self, word, data):
+    def _store(self, word, data, lang: str = "de"):
+        key = self._cache_key(word, lang)
         with self.lock:
-            self.db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (word, json.dumps(data), time.time()))
+            self.db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?)", (key, json.dumps(data), time.time()))
             self.db.commit()
 
     def _fetch(self, title):
@@ -81,23 +90,23 @@ class Online:
                 return None
             raise
 
-    def lookup(self, token: str):
+    def lookup(self, token: str, lang: str = "de"):
         """Возвращает список Entry или [] (нет слова / нет сети)."""
         variants = []
         for v in (token, token.lower(), token[:1].upper() + token[1:].lower()):
             if v and v not in variants:
                 variants.append(v)
         for v in variants:
-            data = self._cached(v)
-            if data is None and self._cached_known_missing(v):
+            data = self._cached(v, lang)
+            if data is None and self._cached_known_missing(v, lang):
                 continue
             if data is None:
                 try:
                     data = self._fetch(v)
                 except (urllib.error.URLError, OSError, TimeoutError, ValueError):
                     return []                      # нет сети: не кэшируем
-                self._store(v, data)
-            entries = parse_response(data) if data else []
+                self._store(v, data, lang)
+            entries = parse_response(data, lang=lang) if data else []
             if entries:
                 for e in entries:
                     e.word = v
@@ -105,7 +114,8 @@ class Online:
                 return entries
         return []
 
-    def _cached_known_missing(self, word):
+    def _cached_known_missing(self, word, lang: str = "de"):
+        key = self._cache_key(word, lang)
         with self.lock:
-            r = self.db.execute("SELECT data, ts FROM cache WHERE word=?", (word,)).fetchone()
+            r = self.db.execute("SELECT data, ts FROM cache WHERE word=?", (key,)).fetchone()
         return bool(r and json.loads(r[0]) is None and time.time() - r[1] <= NEG_TTL)

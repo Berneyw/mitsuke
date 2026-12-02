@@ -8,13 +8,10 @@ import time
 import urllib.parse
 import urllib.request
 
+from langs import TARGET_LANGUAGES as LANGUAGES
+
 URL = "https://translate.googleapis.com/translate_a/single"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-
-# target languages offered in Settings: (code, name in that language)
-LANGUAGES = [("en", "English"), ("ru", "Русский"), ("uk", "Українська"), ("pl", "Polski"), ("tr", "Türkçe"),
-             ("es", "Español"), ("fr", "Français"), ("it", "Italiano"), ("pt", "Português"), ("nl", "Nederlands"),
-             ("cs", "Čeština"), ("ja", "日本語"), ("zh-CN", "中文"), ("ko", "한국어")]
 
 
 class TranslateError(RuntimeError):
@@ -38,20 +35,30 @@ class Translator:
                         " PRIMARY KEY(src, lang))")
         self.db.commit()
 
-    def cached(self, text, lang):
+    @staticmethod
+    def _cache_src(text: str, source_lang: str = "de") -> str:
+        # Preserve bare src keys for 'de' so existing translations.sqlite rows remain valid.
+        return text if source_lang == "de" else f"{source_lang}:{text}"
+
+    def cached(self, text, lang, source_lang="de"):
+        norm = " ".join(text.split())
+        if not norm:
+            return None
+        key = self._cache_src(norm, source_lang)
         with self.lock:
-            row = self.db.execute("SELECT text FROM sentences WHERE src=? AND lang=?", (text, lang)).fetchone()
+            row = self.db.execute("SELECT text FROM sentences WHERE src=? AND lang=?", (key, lang)).fetchone()
         return row[0] if row else None
 
-    def translate(self, text, lang="en", source="de"):
+    def translate(self, text, lang="en", source_lang="de", source=None):
+        sl = source if source is not None else source_lang
         text = " ".join(text.split())
         if not text:
             return ""
-        hit = self.cached(text, lang)
+        hit = self.cached(text, lang, source_lang=sl)
         if hit is not None:
             return hit
         body = urllib.parse.urlencode({"q": text}).encode()
-        query = urllib.parse.urlencode({"client": "gtx", "sl": source, "tl": lang, "dt": "t", "ie": "UTF-8",
+        query = urllib.parse.urlencode({"client": "gtx", "sl": sl, "tl": lang, "dt": "t", "ie": "UTF-8",
                                         "oe": "UTF-8"})
         req = urllib.request.Request(f"{URL}?{query}", data=body, headers={
             "User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"})
@@ -63,8 +70,9 @@ class Translator:
         except Exception as e:  # noqa — offline, blocked, rate-limited
             raise TranslateError(str(e)) from e
         if out:
+            key = self._cache_src(text, sl)
             with self.lock:
-                self.db.execute("INSERT OR REPLACE INTO sentences VALUES(?,?,?,?)", (text, lang, out, time.time()))
+                self.db.execute("INSERT OR REPLACE INTO sentences VALUES(?,?,?,?)", (key, lang, out, time.time()))
                 self.db.commit()
         return out
 

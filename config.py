@@ -3,10 +3,14 @@ import json
 import os
 import threading
 
+from hotkeys import normalize_hotkey
+from langs import TARGET_LANG_CODES, is_valid_lang
+
 APP = "Mitsuke"
 OLD_APP = "SimsDict"           # the app's former name: its data folder moves over on first start
+HOTKEY_KEYS = ("key", "sentence_key", "screen_key")
 DEFAULTS = {
-    "key": "shift",            # shift | ctrl | alt
+    "key": "shift",            # hotkey spec (see hotkeys.py) or "none"
     "lang": "de",              # язык OCR
     "scale": 2,                # увеличение снимка перед OCR (1-3)
     "font_size": 11,
@@ -21,7 +25,8 @@ DEFAULTS = {
     "window_material": "acrylic",  # acrylic | mica | solid (sidebar + title bar, dark appearance)
     "recent": [],              # last searches in Lookup
     "pin_double_tap": True,    # double-tap the scan key to pin the card
-    "sentence_key": "ctrl",    # off | shift | ctrl | alt — hold to freeze the screen and translate a sentence
+    "sentence_key": "ctrl",    # hotkey spec or "none" — hold to freeze the screen and translate a sentence
+    "screen_key": "alt",       # hotkey spec or "none" — hold to translate all text on the monitor
     "sentence_lang": "en",     # target language of sentence translations (translate.LANGUAGES)
     "highlight": True,         # tint the word being read (and words linked to it)
     "highlight_area": False,   # also outline the strip that is read (debugging aid)
@@ -83,8 +88,7 @@ def data_dir() -> str:
     return p
 
 
-CHOICES = {"key": ("shift", "ctrl", "alt"), "sentence_key": ("off", "shift", "ctrl", "alt"),
-           "sentence_lang": ("en", "ru", "uk", "pl", "tr", "es", "fr", "it", "pt", "nl", "cs", "ja", "zh-CN", "ko"), "appearance": ("system", "light", "dark"),
+CHOICES = {"sentence_lang": TARGET_LANG_CODES, "appearance": ("system", "light", "dark"),
            "window_material": ("acrylic", "mica", "solid"), "card_position": ("below", "above"),
            "glass_style": ("glass", "clear", "tinted"), "glass_thickness": ("thin", "regular", "thick"),
            "pron_source": ("recordings", "voice"), "scale": (1, 2, 3)}
@@ -122,7 +126,7 @@ class Config:
         if raw:
             for k, v in raw.items():
                 if self._valid(k, v):
-                    self.data[k] = v
+                    self.data[k] = self._normalize_value(k, v)
             if self.loaded_from == "backup":
                 with self._lock:
                     self._save()
@@ -137,9 +141,23 @@ class Config:
             return None
 
     @staticmethod
+    def _normalize_value(k, v):
+        return normalize_hotkey(v) if k in HOTKEY_KEYS else v
+
+    @staticmethod
     def _valid(k, v):
         if k not in DEFAULTS:
             return False
+        if k == "lang":
+            return is_valid_lang(v)
+        if k in HOTKEY_KEYS:
+            if not isinstance(v, str):
+                return False
+            try:
+                normalize_hotkey(v)
+                return True
+            except ValueError:
+                return False
         d = DEFAULTS[k]
         if isinstance(d, bool):
             ok = isinstance(v, bool)
@@ -149,10 +167,29 @@ class Config:
             ok = type(v) is type(d)
         return ok and (k not in CHOICES or v in CHOICES[k])
 
+    def hotkey_conflict(self, key, spec):
+        """Returns the conflicting hotkey field name if spec (other than 'none') is already assigned."""
+        norm = normalize_hotkey(spec)
+        if norm == "none":
+            return None
+        for other in HOTKEY_KEYS:
+            if other == key:
+                continue
+            try:
+                if normalize_hotkey(self.data.get(other, "")) == norm:
+                    return other
+            except ValueError:
+                continue
+        return None
+
     def __getitem__(self, k):
         return self.data[k]
 
     def set(self, k, v):
+        if k == "lang" and not is_valid_lang(v):
+            raise ValueError(f"Unsupported language: {v!r}")
+        if k in HOTKEY_KEYS:
+            v = normalize_hotkey(v)
         with self._lock:
             self.data[k] = v
             self._save()
@@ -196,7 +233,7 @@ class Config:
         with self._lock:
             for k, v in raw.items():
                 if k != "dict_offered" and self._valid(k, v):
-                    self.data[k] = v
+                    self.data[k] = self._normalize_value(k, v)
                     n += 1
             self._save()
         return n
